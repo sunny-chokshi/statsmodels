@@ -1055,3 +1055,113 @@ def test_llnull_offset(distr, llf_r, llnull_r):
     mod_null = OrderedModel(y, None, offset=offset, distr=distr)
     res_null = mod_null.fit(method="bfgs", disp=False)
     assert_allclose(res.llnull, res_null.llf, rtol=1e-8)
+
+
+def _rank_check_data():
+    rng = np.random.RandomState(8730)
+    nobs = 80
+    x = rng.randn(nobs)
+    z = rng.randn(nobs)
+    y = np.digitize(x + 0.5 * z + rng.logistic(size=nobs), [-1, 0.5])
+    return y, x, z
+
+
+def _no_spec_warning(*args, **kwds):
+    # turn only SpecificationWarning into an error
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SpecificationWarning)
+        return OrderedModel(*args, **kwds)
+
+
+def test_rank_deficient_predictors():
+    # GH 8730: two copies of a predictor identify only the sum of its slopes.
+    x = np.arange(12.0)
+    y = np.array([0, 1, 2, 0, 2, 1, 0, 2, 1, 1, 2, 0])
+    with pytest.warns(SpecificationWarning, match="rank deficient"):
+        model = OrderedModel(y, np.column_stack((x, x)))
+    assert model.k_vars == 2
+    _no_spec_warning(y, np.column_stack((x, x**2)))
+
+
+@pytest.mark.parametrize("kind", ["duplicate", "scaled", "combination"])
+def test_rank_deficient_variants(kind):
+    y, x, z = _rank_check_data()
+    exog = {
+        "duplicate": np.column_stack((x, x)),
+        "scaled": np.column_stack((x, 2 * x)),
+        "combination": np.column_stack((x, z, x + z)),
+    }[kind]
+    with pytest.warns(SpecificationWarning, match="rank deficient"):
+        OrderedModel(y, exog, distr="probit")
+    with pytest.warns(SpecificationWarning, match="rank deficient"):
+        OrderedModel(y, exog, distr="probit", offset=0.3 * z)
+    with pytest.warns(SpecificationWarning, match="rank deficient"):
+        OrderedModel(y, pd.DataFrame(exog))
+
+
+def test_rank_deficient_formula():
+    y, x, z = _rank_check_data()
+    data = pd.DataFrame({"y": y, "x": x, "z": z, "x2": x})
+    with pytest.warns(SpecificationWarning, match="rank deficient"):
+        OrderedModel.from_formula("y ~ x + x2", data, distr="probit")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SpecificationWarning)
+        OrderedModel.from_formula("y ~ x + z", data, distr="probit")
+
+
+def test_rank_full_rank_no_warning():
+    y, x, z = _rank_check_data()
+    exog = np.column_stack((x, z))
+    _no_spec_warning(y, exog, distr="probit")
+    _no_spec_warning(y, pd.DataFrame(exog, columns=["x", "z"]))
+    # a single column
+    _no_spec_warning(y, x[:, None])
+    _no_spec_warning(y, x)
+    # an offset does not change the check
+    _no_spec_warning(y, exog, offset=0.3 * z)
+
+
+def test_rank_no_exog_no_warning():
+    # offset only model and model without any regressor, k_vars is zero
+    y, x, z = _rank_check_data()
+    mod = _no_spec_warning(y, None, offset=0.3 * x)
+    assert mod.k_vars == 0
+    mod = _no_spec_warning(y, None)
+    assert mod.k_vars == 0
+
+
+def test_rank_constant_still_raises():
+    # constants are rejected before the rank check, no rank warning is added
+    y, x, z = _rank_check_data()
+    with pytest.raises(ValueError, match="not be a constant"):
+        OrderedModel(y, add_constant(x))
+    with pytest.raises(ValueError, match="not be a constant"):
+        # collinear with the constant, (x, 2 x + 1)
+        OrderedModel(y, np.column_stack((x, 2 * x + 1)))
+    dummies = np.column_stack(((z > 0) * 1.0, (z <= 0) * 1.0))
+    with pytest.raises(ValueError, match="not be a constant"):
+        OrderedModel(y, dummies)
+
+
+def test_rank_check_does_not_change_results():
+    # reference values were computed with the code before the rank check
+    y, x, z = _rank_check_data()
+    mod = _no_spec_warning(y, np.column_stack((x, z)), distr="probit")
+    res = mod.fit(method="bfgs", disp=False)
+    params_ref = [
+        0.3721721940179141,
+        0.28104662842208095,
+        -0.5656306712993142,
+        -0.11586115430409254,
+    ]
+    assert_allclose(res.params, params_ref, rtol=1e-10)
+    assert_allclose(res.llf, -81.54358929240757, rtol=1e-10)
+    assert mod.df_model == 2
+    assert mod.df_resid == len(y) - 4
+
+    # rank deficient: the warning does not change the dfs
+    with pytest.warns(SpecificationWarning):
+        mod_dup = OrderedModel(y, np.column_stack((x, x)), distr="probit")
+    assert mod_dup.k_vars == 2
+    assert mod_dup.df_model == 2
+    assert mod_dup.df_resid == len(y) - 4

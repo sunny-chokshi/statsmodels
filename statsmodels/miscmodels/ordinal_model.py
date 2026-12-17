@@ -102,6 +102,10 @@ class OrderedModel(GenericLikelihoodModel):
     Status: experimental, core results are verified, still subclasses
     `GenericLikelihoodModel` which will change in future versions.
 
+    .. versionchanged:: 0.16.0
+
+       A rank-deficient design matrix triggers a SpecificationWarning.
+
     The parameterization of OrderedModel requires that there is no constant in
     the model, neither explicit nor implicit. The constant is equivalent to
     shifting all thresholds and is therefore not separately identified.
@@ -187,6 +191,15 @@ class OrderedModel(GenericLikelihoodModel):
             raise ValueError("There should not be a constant in the model")
 
         self._initialize_labels(labels, k_levels=k_levels)
+
+        # GenericLikelihoodModel counts rank minus one before we adjust df.
+        if self.k_vars and self.df_model + 1 < self.k_vars:
+            warnings.warn(
+                "The design matrix is rank deficient. Individual coefficients "
+                "may not be identified and standard errors may be unreliable.",
+                SpecificationWarning,
+                stacklevel=2,
+            )
 
         # adjust df
         self.k_extra = self.k_levels - 1
